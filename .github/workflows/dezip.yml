@@ -1,0 +1,107 @@
+
+name: Extraction automatique ZIP
+
+on:
+  push:
+    paths:
+      - '**.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Décompresser automatiquement
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import os
+          import zipfile
+          import shutil
+          from pathlib import Path
+
+          root = Path(".").resolve()
+
+          archives = [
+              p for p in root.rglob("*")
+              if p.is_file()
+              and p.suffix.lower() == ".zip"
+              and ".git" not in p.parts
+          ]
+
+          if not archives:
+              print("Aucun fichier ZIP trouvé.")
+              raise SystemExit(1)
+
+          if len(archives) > 1:
+              print("Plusieurs ZIP trouvés. Laisse un seul ZIP dans le dépôt.")
+              for archive in archives:
+                  print(archive)
+              raise SystemExit(1)
+
+          archive = archives[0]
+          temp = root / "__zip_extraction_temp__"
+          temp.mkdir(exist_ok=True)
+
+          print(f"Extraction de : {archive.name}")
+
+          with zipfile.ZipFile(archive, "r") as z:
+              for info in z.infolist():
+                  target = (temp / info.filename).resolve()
+
+                  if not target.is_relative_to(temp.resolve()):
+                      raise RuntimeError("Chemin ZIP dangereux détecté.")
+
+                  parts = Path(info.filename).parts
+                  if ".git" in parts or ".github" in parts:
+                      raise RuntimeError(
+                          "Le ZIP ne doit pas remplacer les fichiers GitHub."
+                      )
+
+              z.extractall(temp)
+
+          entries = list(temp.iterdir())
+
+          # Aplatir si le ZIP contient un seul dossier principal.
+          if len(entries) == 1 and entries[0].is_dir():
+              source = entries[0]
+          else:
+              source = temp
+
+          for item in source.iterdir():
+              destination = root / item.name
+
+              if destination.exists():
+                  if destination.is_dir():
+                      shutil.rmtree(destination)
+                  else:
+                      destination.unlink()
+
+              shutil.move(str(item), str(destination))
+
+          shutil.rmtree(temp)
+          archive.unlink()
+
+          print("Extraction terminée avec succès.")
+          PY
+
+      - name: Enregistrer les fichiers extraits
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Extraction automatique du fichier ZIP"
+            git push
+          else
+            echo "Aucun changement à enregistrer."
+          fi
